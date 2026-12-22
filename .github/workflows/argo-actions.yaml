@@ -1,104 +1,114 @@
-name: Gitops pipeline with Argocd
+name: GitOps CI/CD Pipeline
 
 on:
   push:
-      branches:
-            - main
+    branches:
+      - main
+    paths-ignore:
+      - 'manifest/**'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 env:
-  PERSONAL_ACCESS_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
-  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-  ARGOCD_PASSWORD: ${{ secrets.ARGOCD_PASSWORD }}
-  ARGOCD_USERNAME: ${{ secrets.ARGOCD_USERNAME }}
-  ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
-  GIT_EMAIL: ${{ secrets.GIT_EMAIL }}
-  GIT_USERNAME: ${{ secrets.GIT_USERNAME }}
-  
+  IMAGE_NAME: aravind19981999/nodejs
+
 jobs:
-    build:
-        runs-on: ubuntu-latest
-        steps:
-            - name: checkout code
-              uses: actions/checkout@v3
-              with:
-               token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
-               fetch-depth: 0
-               
-            - name: Set up Node.js
-              uses: actions/setup-node@v3
-              with:
-                  node-version: '14'
-                  
-            - name: Install Node.js dependencies
-              run: npm install
-              
-            - name: Build Docker image
-              run: docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/my-app:${{ github.sha}} .
+  build:
+    runs-on: ubuntu-latest
 
-            - name: Scan Docker Image with Trivy
-              run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image ${{ secrets.DOCKERHUB_USERNAME }}/my-app:${{ github.sha }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
-            - name: Log in to DockerHub
-              run: echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
-              
-            - name: Push Docker image to DockerHub
-              run: docker push ${{ secrets.DOCKERHUB_USERNAME }}/my-app:${{ github.sha }}
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
-    deploy:
-        needs: build
-        runs-on: ubuntu-latest
-        steps: 
-            - name: Checkout code
-              uses: actions/checkout@v3
-              with:
-                token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
-                fetch-depth: 0  # get all history of all branches and tags
+      - name: Install Dependencies
+        run: npm install
 
-            - name: Install kubectl
-              run: |
-                  curl -O https://s3.us-west-2.amazonaws.com/amazon-eks/1.30.7/2024-12-12/bin/linux/amd64/kubectl
-                  chmod +x ./kubectl
-                  sudo mv ./kubectl /usr/local/bin/kubectl
+      - name: Build Docker Image
+        run: |
+          docker build -f dockerfile \
+            -t $IMAGE_NAME:${{ github.sha }} .
 
-            - name: Install ArgoCD CLI
-              run: | 
-                  curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
-                  chmod +x argocd
-                  sudo mv argocd /usr/local/bin/argocd
-                  
-            - name: Login to ArgoCD
-              run: |
-                argocd login ${{ secrets.ARGOCD_SERVER }} \
-                    --username ${{ secrets.ARGOCD_USERNAME }} \
-                    --password ${{ secrets.ARGOCD_PASSWORD }} \
-                    --insecure
-            - name: Update deployment.yaml with newly built image
-              run: |
-                git config user.name "${{ secrets.GIT_USERNAME }}"
-                git config user.email "${{ secrets.GIT_EMAIL }}"
-                git fetch origin
-                git checkout main
-                git pull origin main
-                pwd
-                cat manifest/deployment.yaml
-                pwd
-                sed -i "s+${{ secrets.DOCKERHUB_USERNAME }}/my-app.*+${{ secrets.DOCKERHUB_USERNAME }}/my-app:${{ github.sha }}+g" manifest/deployment.yaml
-                cat manifest/deployment.yaml
+      - name: Scan Docker Image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'aravind19981999/nodejs:${{ github.sha }}'
+          format: 'table'
+          exit-code: '1'
+          severity: 'CRITICAL,HIGH'
+          vuln-type: 'os,library'
 
-            - name: Commit and Push Updated deployment.yaml
-              run: |
-                git config user.name "${{ secrets.GIT_USERNAME }}"
-                git config user.email "${{ secrets.GIT_EMAIL }}"
-                git remote set-url origin https://$GIT_USERNAME:$PERSONAL_ACCESS_TOKEN@github.com/${{ github.repository }}.git
-                git fetch origin
-                git checkout main
-                git pull origin main
-                git add .
-                git commit -m "Update image to my-app:${{ github.sha }}"
-                git push origin main
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-            - name: Refresh ArgoCD App and Sync
-              run: argocd app sync my-app
+      - name: Push Docker Image
+        run: |
+          docker push $IMAGE_NAME:${{ github.sha }}
 
-            
-      
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Update Kubernetes Manifest
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          path = Path("manifest/deployment.yaml")
+          content = path.read_text()
+
+          image = f"aravind19981999/nodejs:{os.environ['IMAGE_TAG']}"
+
+          updated, count = re.subn(
+              r"(?m)^(\s*image:\s*)\S+",
+              lambda match: match.group(1) + image,
+              content
+          )
+
+          if count != 1:
+              raise SystemExit(
+                  f"Expected one image field, found {count}"
+              )
+
+          path.write_text(updated)
+          print(f"Updated deployment image to {image}")
+          PY
+
+      - name: Commit and Push Manifest
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add manifest/deployment.yaml
+
+          if git diff --cached --quiet; then
+            echo "No manifest changes"
+            exit 0
+          fi
+
+          git commit -m "Update Kubernetes image to ${{ github.sha }}"
+          git pull --rebase origin main
+          git push origin main
