@@ -8,10 +8,11 @@ WORKDIR /usr/src/app
 COPY package*.json ./
 
 # Install Node.js dependencies
-RUN npm install
-
+RUN apk upgrade --no-cache \
+    && npm install --omit=dev \
+    && npm cache clean --force
 # Copy the rest of the application code
-COPY . .
+COPY index.js ./
 
 # Expose port 3000 so the app can be accessed
 EXPOSE 3000
