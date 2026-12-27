@@ -1,21 +1,23 @@
-# Use the official Node.js 24 image based on Alpine Linux (lightweight)
-FROM node:24-alpine
+# Stage 1: Install application dependencies
+FROM node:24-alpine AS builder
 
-# Set the working directory inside the container
 WORKDIR /usr/src/app
 
-# Copy package.json and package-lock.json to install dependencies
 COPY package*.json ./
 
-# Install Node.js dependencies
-RUN apk upgrade --no-cache \
-    && npm install --omit=dev \
-    && npm cache clean --force
-# Copy the rest of the application code
+RUN npm install --omit=dev
+
 COPY index.js ./
 
-# Expose port 3000 so the app can be accessed
+# Stage 2: Runtime image
+FROM node:24-alpine
+
+WORKDIR /usr/src/app
+
+COPY --from=builder /usr/src/app/node_modules ./node_modules
+COPY --from=builder /usr/src/app/index.js ./index.js
+COPY --from=builder /usr/src/app/package.json ./package.json
+
 EXPOSE 3000
 
-# Command to run the app
-CMD ["npm", "start"]
+CMD ["node", "index.js"]
