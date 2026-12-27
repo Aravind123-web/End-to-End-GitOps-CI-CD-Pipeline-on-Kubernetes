@@ -9,8 +9,8 @@ RUN npm install --omit=dev
 
 COPY index.js ./
 
-# Stage 2: Runtime image
-FROM node:24-alpine
+# Stage 2: Minimal Node.js runtime
+FROM gcr.io/distroless/nodejs24-debian13:nonroot
 
 WORKDIR /usr/src/app
 
@@ -20,4 +20,4 @@ COPY --from=builder /usr/src/app/package.json ./package.json
 
 EXPOSE 3000
 
-CMD ["node", "index.js"]
+CMD ["index.js"]
