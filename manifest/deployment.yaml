@@ -14,6 +14,6 @@ spec:
     spec:
       containers:
       - name: node-app
-        image: aravind19981999/nodejs:v1
+        image: aravind19981999/nodejs:ccb915304c10a126096b3b338eb08b40eb447e72
         ports:
         - containerPort: 3000
